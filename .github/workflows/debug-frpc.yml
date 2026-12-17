@@ -50,20 +50,23 @@ jobs:
           sudo apt-get update -qq
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq openssh-server
           sudo mkdir -p /var/run/sshd
-          sudo mkdir -p "$HOME/.ssh"
-          sudo chown "$(id -u):$(id -g)" "$HOME/.ssh"
-          sudo chmod 700 "$HOME/.ssh"
-          printf '%s\n' "$CI_SSH_PUBLIC_KEY" | sudo tee "$HOME/.ssh/authorized_keys" >/dev/null
-          sudo chown "$(id -u):$(id -g)" "$HOME/.ssh/authorized_keys"
-          sudo chmod 600 "$HOME/.ssh/authorized_keys"
+          sudo mkdir -p /root/.ssh
+          sudo chmod 700 /root/.ssh
+          printf '%s\n' "$CI_SSH_PUBLIC_KEY" | sudo tee /root/.ssh/authorized_keys >/dev/null
+          sudo chmod 600 /root/.ssh/authorized_keys
+          sudo chown -R root:root /root/.ssh
 
-          sudo sed -i 's/^#\?PasswordAuthentication.*/PasswordAuthentication no/' /etc/ssh/sshd_config
-          sudo sed -i 's/^#\?PubkeyAuthentication.*/PubkeyAuthentication yes/' /etc/ssh/sshd_config
-          sudo sed -i 's/^#\?PermitRootLogin.*/PermitRootLogin no/' /etc/ssh/sshd_config
-          echo "AllowUsers $(whoami)" | sudo tee /etc/ssh/sshd_config.d/ci-debug.conf >/dev/null
+          {
+            echo "PasswordAuthentication no"
+            echo "PubkeyAuthentication yes"
+            echo "PermitRootLogin prohibit-password"
+            echo "AllowUsers root"
+          } | sudo tee /etc/ssh/sshd_config.d/ci-debug.conf >/dev/null
 
           sudo service ssh restart || sudo systemctl restart ssh || sudo systemctl restart sshd
-          sudo ss -lntp | grep -E ':22\\b' || sudo ss -lntp
+          # ensure sshd is running as root
+          pgrep -a sshd || true
+          sudo ss -lntp | grep -E ':22\b' || sudo ss -lntp
 
       - name: Install and start frpc
         env:
@@ -120,9 +123,9 @@ jobs:
             exit 1
           fi
 
-          echo "::notice::SSH ready: ssh -p ${FRPC_REMOTE_PORT} $(whoami)@${FRPS_ADDR}"
+          echo "::notice::SSH ready: ssh -p ${FRPC_REMOTE_PORT} root@${FRPS_ADDR}"
           echo "Connect with your local key (~/.ssh/id_ed25519):"
-          echo "  ssh -p ${FRPC_REMOTE_PORT} $(whoami)@${FRPS_ADDR}"
+          echo "  ssh -p ${FRPC_REMOTE_PORT} root@${FRPS_ADDR}"
           echo "frpc pid=$(cat "$work/frpc.pid")"
           tail -n 20 "$work/frpc.log" || true
 
@@ -134,7 +137,7 @@ jobs:
         run: |
           set -euo pipefail
           echo "Keeping job alive until Cancel or GitHub 6h job limit."
-          echo "SSH: ssh -p ${FRPC_REMOTE_PORT} $(whoami)@${FRPS_ADDR}"
+          echo "SSH: ssh -p ${FRPC_REMOTE_PORT} root@${FRPS_ADDR}"
           while true; do
             sleep 30
             if [ -f "$RUNNER_TEMP/frp/frpc.pid" ] && ! kill -0 "$(cat "$RUNNER_TEMP/frp/frpc.pid")" 2>/dev/null; then
