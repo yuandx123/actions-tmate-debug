@@ -1,0 +1,151 @@
+name: Debug with frpc SSH
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: GitHub-hosted runner label
+        required: true
+        default: ubuntu-latest
+        type: choice
+        options:
+          - ubuntu-latest
+          - ubuntu-24.04
+      keep_alive_minutes:
+        description: Keep the job alive for SSH debugging (minutes)
+        required: true
+        default: "60"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  debug:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 360
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Environment dump
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "== runner =="
+          uname -a
+          echo "RUNNER_OS=${RUNNER_OS:-}"
+          echo "RUNNER_ARCH=${RUNNER_ARCH:-}"
+          echo "USER=$(whoami)"
+          echo "HOME=$HOME"
+          echo "PWD=$(pwd)"
+
+      - name: Setup SSH server
+        env:
+          CI_SSH_PUBLIC_KEY: ${{ secrets.CI_SSH_PUBLIC_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${CI_SSH_PUBLIC_KEY:-}" ]; then
+            echo "Missing secret CI_SSH_PUBLIC_KEY" >&2
+            exit 1
+          fi
+
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq openssh-server
+          sudo mkdir -p /var/run/sshd
+          sudo mkdir -p "$HOME/.ssh"
+          chmod 700 "$HOME/.ssh"
+          printf '%s\n' "$CI_SSH_PUBLIC_KEY" > "$HOME/.ssh/authorized_keys"
+          chmod 600 "$HOME/.ssh/authorized_keys"
+
+          sudo sed -i 's/^#\?PasswordAuthentication.*/PasswordAuthentication no/' /etc/ssh/sshd_config
+          sudo sed -i 's/^#\?PubkeyAuthentication.*/PubkeyAuthentication yes/' /etc/ssh/sshd_config
+          sudo sed -i 's/^#\?PermitRootLogin.*/PermitRootLogin no/' /etc/ssh/sshd_config
+          echo "AllowUsers $(whoami)" | sudo tee /etc/ssh/sshd_config.d/ci-debug.conf >/dev/null
+
+          sudo service ssh restart
+          sudo ss -lntp | grep ':22' || sudo ss -lntp
+
+      - name: Install and start frpc
+        env:
+          FRPS_ADDR: ${{ vars.FRPS_ADDR }}
+          FRPS_PORT: ${{ vars.FRPS_PORT }}
+          FRPC_REMOTE_PORT: ${{ vars.FRPC_REMOTE_PORT }}
+          FRP_VERSION: ${{ vars.FRP_VERSION }}
+          FRPS_TOKEN: ${{ secrets.FRPS_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          : "${FRPS_ADDR:?}"
+          : "${FRPS_PORT:?}"
+          : "${FRPC_REMOTE_PORT:?}"
+          : "${FRP_VERSION:?}"
+          : "${FRPS_TOKEN:?}"
+
+          arch="$(uname -m)"
+          case "$arch" in
+            x86_64|amd64) frp_arch=amd64 ;;
+            aarch64|arm64) frp_arch=arm64 ;;
+            *) echo "Unsupported arch: $arch" >&2; exit 1 ;;
+          esac
+
+          work="$RUNNER_TEMP/frp"
+          mkdir -p "$work"
+          url="https://github.com/fatedier/frp/releases/download/v${FRP_VERSION}/frp_${FRP_VERSION}_linux_${frp_arch}.tar.gz"
+          echo "Downloading $url"
+          curl -fsSL "$url" | tar -xz -C "$work" --strip-components=1
+
+          cat > "$work/frpc.toml" <<EOF
+serverAddr = "${FRPS_ADDR}"
+serverPort = ${FRPS_PORT}
+
+auth.method = "token"
+auth.token = "${FRPS_TOKEN}"
+
+[[proxies]]
+name = "gha-ssh-${GITHUB_RUN_ID}"
+type = "tcp"
+localIP = "127.0.0.1"
+localPort = 22
+remotePort = ${FRPC_REMOTE_PORT}
+EOF
+          chmod 600 "$work/frpc.toml"
+
+          nohup "$work/frpc" -c "$work/frpc.toml" >"$work/frpc.log" 2>&1 &
+          echo $! > "$work/frpc.pid"
+          sleep 2
+
+          if ! kill -0 "$(cat "$work/frpc.pid")" 2>/dev/null; then
+            echo "frpc failed to start" >&2
+            cat "$work/frpc.log" >&2 || true
+            exit 1
+          fi
+
+          echo "::notice::SSH ready: ssh -p ${FRPC_REMOTE_PORT} $(whoami)@${FRPS_ADDR}"
+          echo "Connect with your local key (~/.ssh/id_ed25519):"
+          echo "  ssh -p ${FRPC_REMOTE_PORT} $(whoami)@${FRPS_ADDR}"
+          echo "frpc pid=$(cat "$work/frpc.pid")"
+          tail -n 20 "$work/frpc.log" || true
+
+      - name: Keep alive for debugging
+        env:
+          KEEP_ALIVE_MINUTES: ${{ inputs.keep_alive_minutes }}
+          FRPS_ADDR: ${{ vars.FRPS_ADDR }}
+          FRPC_REMOTE_PORT: ${{ vars.FRPC_REMOTE_PORT }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          minutes="${KEEP_ALIVE_MINUTES:-60}"
+          echo "Keeping job alive for ${minutes} minutes."
+          echo "SSH: ssh -p ${FRPC_REMOTE_PORT} $(whoami)@${FRPS_ADDR}"
+          echo "Cancel the workflow when finished."
+          end=$((SECONDS + minutes * 60))
+          while [ "$SECONDS" -lt "$end" ]; do
+            sleep 30
+            if [ -f "$RUNNER_TEMP/frp/frpc.pid" ] && ! kill -0 "$(cat "$RUNNER_TEMP/frp/frpc.pid")" 2>/dev/null; then
+              echo "frpc exited unexpectedly" >&2
+              cat "$RUNNER_TEMP/frp/frpc.log" >&2 || true
+              exit 1
+            fi
+          done

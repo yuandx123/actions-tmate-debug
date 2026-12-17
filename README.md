@@ -1,28 +1,35 @@
 # actions-tmate-debug
 
-用于调试 DeepSeek 分享中的 **方案一**：在 GitHub Actions 托管运行器上通过 `mxschmitt/action-tmate` 打开交互式 Shell。
+通过阿里云 `frps` + CI 上的 `frpc`，把 GitHub Actions runner 的 SSH 暴露出来做调试。
 
-参考对话：https://chat.deepseek.com/share/r47fhoxdacbs54z2oa
+## 连接方式
+
+Workflow 跑起来后，用本机已有密钥连接：
+
+```bash
+ssh -p 50090 runner@112.74.45.223
+```
+
+端口以仓库 Variables 里的 `FRPC_REMOTE_PORT` 为准。
+
+## GitHub 配置
+
+| 类型 | 名称 | 用途 |
+|------|------|------|
+| Variable | `FRPS_ADDR` | frps 公网地址 |
+| Variable | `FRPS_PORT` | frps 控制端口 |
+| Variable | `FRPC_REMOTE_PORT` | SSH 对外映射端口 |
+| Variable | `FRP_VERSION` | frp 版本（需与 frps 匹配） |
+| Secret | `FRPS_TOKEN` | frps auth token |
+| Secret | `CI_SSH_PUBLIC_KEY` | 写入 runner `authorized_keys` 的公钥 |
 
 ## 用法
 
-1. 打开本仓库 **Actions** → **Debug with tmate** → **Run workflow**
-2. 保持 `Enable tmate session` 为 true，选择 runner（默认 `ubuntu-latest`）
-3. 打开该次 run 的日志，找到 `Setup tmate session` 步骤中的 SSH / Web 连接信息
-4. 用本地终端连接，例如：
+1. Actions → **Debug with frpc SSH** → **Run workflow**
+2. 等日志出现 `SSH ready`
+3. 本机 `ssh -p <FRPC_REMOTE_PORT> runner@<FRPS_ADDR>`
+4. 调试结束后 Cancel workflow，或等 keep-alive 超时
 
-```bash
-ssh <user>@<host>
-```
+## 工作流
 
-5. 调试结束后在会话里执行 `exit` 或等待超时，workflow 会继续结束
-
-## 安全说明
-
-- 已启用 `limit-access-to-actor: true`，仅触发者可连入
-- 不要在来自 Fork 的 PR 中启用 tmate
-- 公开仓库跑 Actions 不占用私有仓库免费额度
-
-## 工作流文件
-
-见 [`.github/workflows/debug-tmate.yml`](.github/workflows/debug-tmate.yml)
+见 [`.github/workflows/debug-frpc.yml`](.github/workflows/debug-frpc.yml)
