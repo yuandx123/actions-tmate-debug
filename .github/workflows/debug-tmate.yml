@@ -1,0 +1,53 @@
+name: Debug with tmate
+
+on:
+  workflow_dispatch:
+    inputs:
+      enable_tmate:
+        description: Enable tmate session
+        required: true
+        default: true
+        type: boolean
+      runner:
+        description: GitHub-hosted runner label
+        required: true
+        default: ubuntu-latest
+        type: choice
+        options:
+          - ubuntu-latest
+          - ubuntu-24.04
+          - windows-latest
+          - macos-latest
+
+permissions:
+  contents: read
+
+jobs:
+  debug:
+    runs-on: ${{ inputs.runner }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Environment dump
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "== runner =="
+          uname -a || true
+          echo "RUNNER_OS=${RUNNER_OS:-}"
+          echo "RUNNER_ARCH=${RUNNER_ARCH:-}"
+          echo "ImageOS=${ImageOS:-}"
+          echo "== disk =="
+          df -h || true
+          echo "== memory =="
+          free -h || true
+          echo "== whoami =="
+          whoami
+          pwd
+
+      - name: Setup tmate session
+        if: ${{ inputs.enable_tmate }}
+        uses: mxschmitt/action-tmate@v3
+        with:
+          limit-access-to-actor: true
