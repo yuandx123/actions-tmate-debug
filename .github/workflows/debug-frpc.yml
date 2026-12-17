@@ -96,20 +96,20 @@ jobs:
           echo "Downloading $url"
           curl -fsSL "$url" | tar -xz -C "$work" --strip-components=1
 
-          cat > "$work/frpc.toml" <<EOF
-serverAddr = "${FRPS_ADDR}"
-serverPort = ${FRPS_PORT}
-
-auth.method = "token"
-auth.token = "${FRPS_TOKEN}"
-
-[[proxies]]
-name = "gha-ssh-${GITHUB_RUN_ID}"
-type = "tcp"
-localIP = "127.0.0.1"
-localPort = 22
-remotePort = ${FRPC_REMOTE_PORT}
-EOF
+          {
+            echo "serverAddr = \"${FRPS_ADDR}\""
+            echo "serverPort = ${FRPS_PORT}"
+            echo
+            echo "auth.method = \"token\""
+            echo "auth.token = \"${FRPS_TOKEN}\""
+            echo
+            echo "[[proxies]]"
+            echo "name = \"gha-ssh-${GITHUB_RUN_ID}\""
+            echo "type = \"tcp\""
+            echo "localIP = \"127.0.0.1\""
+            echo "localPort = 22"
+            echo "remotePort = ${FRPC_REMOTE_PORT}"
+          } > "$work/frpc.toml"
           chmod 600 "$work/frpc.toml"
 
           nohup "$work/frpc" -c "$work/frpc.toml" >"$work/frpc.log" 2>&1 &
