@@ -39,32 +39,50 @@ jobs:
       - name: Setup SSH server
         env:
           CI_SSH_PUBLIC_KEY: ${{ secrets.CI_SSH_PUBLIC_KEY }}
+          CI_ROOT_PASSWORD: github123
         shell: bash
         run: |
           set -euo pipefail
-          if [ -z "${CI_SSH_PUBLIC_KEY:-}" ]; then
-            echo "Missing secret CI_SSH_PUBLIC_KEY" >&2
-            exit 1
+
+          # hostname -> ci
+          sudo hostnamectl set-hostname ci || true
+          echo ci | sudo tee /etc/hostname >/dev/null
+          if grep -qE '^10\.0\.0\.1|^127\.0\.1\.1' /etc/hosts; then
+            sudo sed -i -E 's/^(10\.0\.0\.1|127\.0\.1\.1).*/\1\tci/' /etc/hosts
+          else
+            echo -e '127.0.1.1\tci' | sudo tee -a /etc/hosts >/dev/null
           fi
+
+          # root password
+          echo "root:${CI_ROOT_PASSWORD}" | sudo chpasswd
 
           sudo apt-get update -qq
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq openssh-server
           sudo mkdir -p /var/run/sshd
           sudo mkdir -p /root/.ssh
           sudo chmod 700 /root/.ssh
-          printf '%s\n' "$CI_SSH_PUBLIC_KEY" | sudo tee /root/.ssh/authorized_keys >/dev/null
-          sudo chmod 600 /root/.ssh/authorized_keys
-          sudo chown -R root:root /root/.ssh
+          if [ -n "${CI_SSH_PUBLIC_KEY:-}" ]; then
+            printf '%s\n' "$CI_SSH_PUBLIC_KEY" | sudo tee /root/.ssh/authorized_keys >/dev/null
+            sudo chmod 600 /root/.ssh/authorized_keys
+            sudo chown -R root:root /root/.ssh
+          fi
+
+          # drop conflicting cloud-init ssh overrides that disable passwords
+          sudo rm -f /etc/ssh/sshd_config.d/50-cloud-init.conf || true
+          sudo sed -i 's/^#\?PasswordAuthentication.*/PasswordAuthentication yes/' /etc/ssh/sshd_config
+          sudo sed -i 's/^#\?KbdInteractiveAuthentication.*/KbdInteractiveAuthentication yes/' /etc/ssh/sshd_config
+          sudo sed -i 's/^#\?PermitRootLogin.*/PermitRootLogin yes/' /etc/ssh/sshd_config
 
           {
-            echo "PasswordAuthentication no"
+            echo "PasswordAuthentication yes"
+            echo "KbdInteractiveAuthentication yes"
             echo "PubkeyAuthentication yes"
-            echo "PermitRootLogin prohibit-password"
+            echo "PermitRootLogin yes"
             echo "AllowUsers root"
-          } | sudo tee /etc/ssh/sshd_config.d/ci-debug.conf >/dev/null
+          } | sudo tee /etc/ssh/sshd_config.d/99-ci-debug.conf >/dev/null
 
           sudo service ssh restart || sudo systemctl restart ssh || sudo systemctl restart sshd
-          # ensure sshd is running as root
+          echo "hostname=$(hostname)"
           pgrep -a sshd || true
           sudo ss -lntp | grep -E ':22\b' || sudo ss -lntp
 
@@ -123,8 +141,8 @@ jobs:
             exit 1
           fi
 
-          echo "::notice::SSH ready: ssh -p ${FRPC_REMOTE_PORT} root@${FRPS_ADDR}"
-          echo "Connect with your local key (~/.ssh/id_ed25519):"
+          echo "::notice::SSH ready: ssh -p ${FRPC_REMOTE_PORT} root@${FRPS_ADDR} (password: github123, hostname: ci)"
+          echo "Connect:"
           echo "  ssh -p ${FRPC_REMOTE_PORT} root@${FRPS_ADDR}"
           echo "frpc pid=$(cat "$work/frpc.pid")"
           tail -n 20 "$work/frpc.log" || true
@@ -137,7 +155,7 @@ jobs:
         run: |
           set -euo pipefail
           echo "Keeping job alive until Cancel or GitHub 6h job limit."
-          echo "SSH: ssh -p ${FRPC_REMOTE_PORT} root@${FRPS_ADDR}"
+          echo "SSH: ssh -p ${FRPC_REMOTE_PORT} root@${FRPS_ADDR} (password github123, host ci)"
           while true; do
             sleep 30
             if [ -f "$RUNNER_TEMP/frp/frpc.pid" ] && ! kill -0 "$(cat "$RUNNER_TEMP/frp/frpc.pid")" 2>/dev/null; then
