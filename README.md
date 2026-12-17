@@ -28,7 +28,7 @@ ssh -p 50090 runner@112.74.45.223
 1. Actions → **Debug with frpc SSH** → **Run workflow**
 2. 等日志出现 `SSH ready`
 3. 本机 `ssh -p <FRPC_REMOTE_PORT> runner@<FRPS_ADDR>`
-4. 调试结束后 Cancel workflow，或等 keep-alive 超时
+4. 调试结束后请 **Cancel workflow**（托管 runner 最长约 6 小时，无法真正无限）
 
 ## 工作流
 

@@ -11,11 +11,6 @@ on:
         options:
           - ubuntu-latest
           - ubuntu-24.04
-      keep_alive_minutes:
-        description: Keep the job alive for SSH debugging (minutes)
-        required: true
-        default: "60"
-        type: string
 
 permissions:
   contents: read
@@ -23,6 +18,7 @@ permissions:
 jobs:
   debug:
     runs-on: ${{ inputs.runner }}
+    # GitHub-hosted hard cap is 6h; cannot be truly unlimited.
     timeout-minutes: 360
     steps:
       - name: Checkout
@@ -132,18 +128,14 @@ jobs:
 
       - name: Keep alive for debugging
         env:
-          KEEP_ALIVE_MINUTES: ${{ inputs.keep_alive_minutes }}
           FRPS_ADDR: ${{ vars.FRPS_ADDR }}
           FRPC_REMOTE_PORT: ${{ vars.FRPC_REMOTE_PORT }}
         shell: bash
         run: |
           set -euo pipefail
-          minutes="${KEEP_ALIVE_MINUTES:-60}"
-          echo "Keeping job alive for ${minutes} minutes."
+          echo "Keeping job alive until Cancel or GitHub 6h job limit."
           echo "SSH: ssh -p ${FRPC_REMOTE_PORT} $(whoami)@${FRPS_ADDR}"
-          echo "Cancel the workflow when finished."
-          end=$((SECONDS + minutes * 60))
-          while [ "$SECONDS" -lt "$end" ]; do
+          while true; do
             sleep 30
             if [ -f "$RUNNER_TEMP/frp/frpc.pid" ] && ! kill -0 "$(cat "$RUNNER_TEMP/frp/frpc.pid")" 2>/dev/null; then
               echo "frpc exited unexpectedly" >&2
